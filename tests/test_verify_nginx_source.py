@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from scripts.verify_nginx_source import FINGERPRINT, VerificationError, verify_pair
+from scripts.verify_nginx_source import RELEASE_KEYS, VerificationError, verify_pair
 
 
 class SignatureContractTests(unittest.TestCase):
@@ -24,15 +24,17 @@ class SignatureContractTests(unittest.TestCase):
             command.assert_not_called()
 
     def test_pinned_fingerprint_and_disposable_homedir_required(self):
-        valid = subprocess.CompletedProcess([], 0, f'[GNUPG:] VALIDSIG {FINGERPRINT} rest {FINGERPRINT}\n', '')
-        imported = subprocess.CompletedProcess([], 0, '', '')
-        with patch('scripts.verify_nginx_source.subprocess.run', side_effect=[imported, valid]) as command:
-            verify_pair(self.archive, self.signature, self.checksum)
-            for call in command.call_args_list:
-                args = call.args[0]
-                self.assertIn('--homedir', args)
-                self.assertNotIn('--trust-model', args)
-                self.assertTrue(args[args.index('--homedir') + 1].startswith(tempfile.gettempdir()))
+        for fingerprint in RELEASE_KEYS:
+            with self.subTest(fingerprint=fingerprint):
+                valid = subprocess.CompletedProcess([], 0, f'[GNUPG:] VALIDSIG {fingerprint} rest {fingerprint}\n', '')
+                imported = subprocess.CompletedProcess([], 0, '', '')
+                with patch('scripts.verify_nginx_source.subprocess.run', side_effect=[imported, valid]) as command:
+                    verify_pair(self.archive, self.signature, self.checksum)
+                    for call in command.call_args_list:
+                        args = call.args[0]
+                        self.assertIn('--homedir', args)
+                        self.assertNotIn('--trust-model', args)
+                        self.assertTrue(args[args.index('--homedir') + 1].startswith(tempfile.gettempdir()))
 
     def test_invalid_signature_and_untrusted_fingerprint_rejected(self):
         imported = subprocess.CompletedProcess([], 0, '', '')
