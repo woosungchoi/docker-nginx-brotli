@@ -7,6 +7,7 @@ from scripts.update_versions import UpdateError, extract_pins, replace_pins
 # Policy examples must not move when the dependency updater edits Dockerfile.
 # Otherwise a fixed target version eventually becomes a checksum-only change.
 BASE = f"""ARG ALPINE_IMAGE=alpine:3.23@sha256:{'a' * 64}
+ARG APK_REFRESH_SHA256={'e' * 64}
 FROM ${{ALPINE_IMAGE}}
 ENV NGINX_VERSION=1.30.5
 ENV PCRE_VERSION=10.49

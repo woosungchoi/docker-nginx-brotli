@@ -3,7 +3,7 @@
 
 Track stable NGINX, PCRE2 and zlib versions with matching downloaded SHA256s,
 external module commits, and the official Alpine digest on the existing release
-branch. APK repository contents are rolling; see README for that limitation.
+branch. --runtime checks published packages against rolling Alpine indexes.
 Use --dry-run to resolve inputs without writing, or --check to detect drift.
 """
 
@@ -39,8 +39,10 @@ VERSION_PATTERNS = {
 
 PIN_KEYS = ("NGINX_VERSION", "PCRE_VERSION", "ZLIB_VERSION",
             "NGINX_SHA256", "PCRE_SHA256", "ZLIB_SHA256",
-            "BROTLI_COMMIT", "HEADERS_MORE_COMMIT", "COOKIE_FLAG_COMMIT", "ALPINE_IMAGE")
-PIN_PATTERNS = {key: re.compile(rf"^({'ARG' if key == 'ALPINE_IMAGE' else 'ENV'}\s+{key}=)(\S+)$", re.MULTILINE)
+            "BROTLI_COMMIT", "HEADERS_MORE_COMMIT", "COOKIE_FLAG_COMMIT", "ALPINE_IMAGE",
+            "APK_REFRESH_SHA256")
+ARG_PINS = {'ALPINE_IMAGE', 'APK_REFRESH_SHA256'}
+PIN_PATTERNS = {key: re.compile(rf"^({'ARG' if key in ARG_PINS else 'ENV'}\s+{key}=)(\S+)$", re.MULTILINE)
                 for key in PIN_KEYS}
 MODULE_REPOS = {"BROTLI_COMMIT": "google/ngx_brotli",
                 "HEADERS_MORE_COMMIT": "openresty/headers-more-nginx-module",
@@ -236,6 +238,8 @@ def main() -> int:
         action="store_true",
         help="Print the resolved versions without writing changes",
     )
+    parser.add_argument("--runtime", action="store_true",
+                        help="also check the published APK inventories for rebuilds")
     args = parser.parse_args()
 
     dockerfile_path = args.dockerfile.resolve()
@@ -253,6 +257,12 @@ def main() -> int:
 
     current_pins = extract_pins(original_text)
     latest_pins = resolve_pins(current_pins, latest_versions)
+    if args.runtime:
+        from scripts.apk_runtime import IMAGE, drift, inspect, refresh_key
+        branch = latest_pins["ALPINE_IMAGE"].split(":")[1].split("@")[0]
+        changes = drift(inspect(IMAGE + ":latest"), branch)
+        print("Runtime package changes:", json.dumps(changes, sort_keys=True))
+        latest_pins["APK_REFRESH_SHA256"] = refresh_key(changes, current_pins["APK_REFRESH_SHA256"])
     for key in PIN_KEYS:
         if key not in VERSION_PATTERNS:
             print(f"{key}: {current_pins[key]} -> {latest_pins[key]}")

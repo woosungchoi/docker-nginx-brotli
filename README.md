@@ -60,18 +60,28 @@ If either Docker Hub secret is missing, Docker Hub mirroring and its retention p
 
 The Dockerfile pins the official Alpine multi-architecture manifest digest, all three archive versions/SHA256 checksums, and all external module commits. Brotli's recursive submodule uses the gitlink in its pinned parent commit. All GitHub Actions use immutable SHA references.
 `scripts/update_versions.py` tracks the latest even-minor stable NGINX release, PCRE2 and zlib releases, resolves matching downloaded archive checksums, refreshes module commits, and refreshes the Alpine digest within the existing release branch. It validates the complete pin set before writing. The build checks every archive before source compilation. CI and the updater also verify the NGINX detached signature with the reviewed upstream release keys in `keys/` and their pinned primary fingerprints, using disposable keyrings. A signing-key rotation requires review; no keyring trust settings are modified.
-APK repositories remain rolling within Alpine 3.23; source/base pinning does not promise byte-for-byte reproduction of package resolution. The final image records installed versions at `/usr/share/nginx/apk-runtime.txt`; SBOM/provenance capture publication evidence. An immutable APK mirror would be separate infrastructure work.
+### Alpine runtime packages
+
+Both stages upgrade packages from Alpine 3.25 before installing dependencies. The build fails if NGINX reports a different OpenSSL runtime. The final image records installed packages at `/usr/share/nginx/apk-runtime.txt`.
+
+The daily updater compares the APK inventory in the published GHCR SBOM with the Alpine main index for each target architecture. When installed versions differ, the updater hashes the differences into `APK_REFRESH_SHA256`. A change invalidates both package layers, including the OpenSSL development headers, even when the base image digest stays the same. A missing architecture, required package or index entry stops the check. The hash controls cache invalidation. Alpine's signed repositories still govern installation, and rolling indexes can change between checks and builds.
+
+After publication the workflow runs the exact image digest on all four platforms, checks `nginx -V` and the Alpine branch, and compares the published APK versions with the indexes again. An audit failure requires investigation because tags are already public.
+
+### Update reviews
 
 The daily updater opens `ci/update-pinned-versions` PRs using the configured GitHub App (`docker-nginx-brotli-automation[bot]`; existing App ID/private-key repository settings). It does not enable a second auto-merge path.
 The merge workflow uses that same existing App credential after eligibility checks so a successful dependency merge triggers normal publication. `gh` represents this App author as `app/docker-nginx-brotli-automation`.
-The trusted default-branch policy in `scripts/dependency_policy.py` is the single merge path. It requires the exact App author, same-repository dependency head, master base, both dependency labels, and changes only to recognized Dockerfile pins. Source, security and aggregated four-architecture smoke checks must all succeed on the current head. Missing, skipped, cancelled, neutral and stale results block merging. GitHub protection still applies; the merge command matches the checked head commit.
+The trusted default-branch policy in `scripts/dependency_policy.py` is the single merge path. It requires the exact App author, same-repository dependency head, master base, both dependency labels, and changes only to recognized Dockerfile pins. Source, security, both Python lock checks and aggregated four-architecture smoke checks must all succeed on the current head. Missing, skipped, cancelled, neutral and stale results block merging. GitHub protection still applies; the merge command matches the checked head commit.
 
-- Automatic: non-downgrade updates within the same NGINX stable branch, matching version/checksum changes, recognized module commits and same-branch Alpine digest updates.
+- Automatic: non-downgrade updates within the same NGINX stable branch, matching version/checksum changes, recognized module commits, runtime package refresh hashes and same-branch Alpine digest updates.
 - Manual: NGINX/Alpine release-branch changes, unchanged-version archive drift, or changes outside the pin allowlist.
 
 ```bash
 python3 scripts/update_versions.py --dry-run
 python3 scripts/update_versions.py --check
+python3 -m scripts.update_versions --runtime --dry-run
+python3 -m scripts.apk_runtime --digest "$IMAGE_DIGEST"
 ```
 
 ## Local validation
@@ -86,7 +96,9 @@ docker build -t nginx-http3:local .
 
 Use your native platform or an emulator in your own test environment. CI uses native amd64/arm64 and QEMU for arm/v6 and arm/v7. Smoke uses disposable local certificates and isolated loopback-only containers. Keys never enter the build context or published image. The hash-locked aioquic HTTP3 client has no HTTP1/HTTP2 fallback.
 
-Regenerate the test lock with `uv pip compile --generate-hashes tests/requirements.in -o tests/requirements.txt`.
+Dependabot groups GitHub Actions updates weekly. The daily health job independently lists the latest stable releases alongside the pinned commits. A separate daily job proposes HTTP/3 test lock changes on `ci/update-http3-test-lock`. These PRs require review and stay outside the Dockerfile auto-merge policy.
+
+Regenerate the test lock with `uv pip compile --upgrade --no-build --python-version 3.12 --generate-hashes tests/requirements.in -o tests/requirements.txt`.
 Keep `typing-extensions` in the input: pyOpenSSL requires it on the Python 3.12 smoke runners even when a newer Python resolver omits that conditional dependency. CI verifies a clean hash-locked installation on both Python 3.12 and the latest stable Python.
 
 ## Features

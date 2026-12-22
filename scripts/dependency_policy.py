@@ -9,7 +9,8 @@ import subprocess
 from scripts.update_versions import PIN_PATTERNS, extract_pins, parse_semver
 
 TRUSTED_AUTHOR = "app/docker-nginx-brotli-automation"
-REQUIRED_CHECKS = {"docker-smoke", "workflow and source checks", "trivy repository scan"}
+REQUIRED_CHECKS = {"docker-smoke", "workflow and source checks", "trivy repository scan",
+                   "test dependency lock (Python 3.12)", "test dependency lock (Python 3.x)"}
 
 
 def permitted_change(base: str, head: str) -> bool:

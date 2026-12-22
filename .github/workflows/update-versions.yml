@@ -19,7 +19,7 @@ jobs:
     steps:
       - name: Create GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.DEPENDENCY_UPDATE_APP_ID }}
           private-key: ${{ secrets.DEPENDENCY_UPDATE_APP_PRIVATE_KEY }}
@@ -30,26 +30,26 @@ jobs:
           permission-issues: write
 
       - name: Check out repository
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Set up Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.x'
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Resolve latest upstream versions
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: python3 scripts/update_versions.py
+        run: python3 -m scripts.update_versions --runtime
 
       - name: Create pull request if Dockerfile changed
         id: cpr
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ steps.app-token.outputs.token }}
           commit-message: 'chore: refresh pinned nginx build inputs'
@@ -62,10 +62,46 @@ jobs:
             - tracks the latest nginx stable release from nginx.org/download/
             - tracks the latest stable PCRE2 release from GitHub
             - tracks the latest stable zlib release from GitHub
+            - compares the current GHCR runtime APK inventory with Alpine main across four platforms
 
             Please review the updated pins and let CI/build validation run before merging.
+          add-paths: Dockerfile
           branch: ci/update-pinned-versions
           delete-branch: true
           labels: |
             dependencies
             automated pr
+
+  refresh-python-lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.14.0'
+          enable-cache: false
+      - name: Refresh the hash lock without running package builds
+        run: uv pip compile --upgrade --no-build --python-version 3.12 --generate-hashes tests/requirements.in -o tests/requirements.txt
+      - name: Create scoped pull request token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app-token
+        with:
+          app-id: ${{ vars.DEPENDENCY_UPDATE_APP_ID }}
+          private-key: ${{ secrets.DEPENDENCY_UPDATE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          add-paths: tests/requirements.txt
+          branch: ci/update-http3-test-lock
+          title: 'chore: update HTTP/3 test dependencies'
+          commit-message: 'chore: refresh the hash-locked HTTP/3 test client'
+          body: Review the Python 3.12 and latest Python install checks and all four runtime tests before merging.
+          delete-branch: true
