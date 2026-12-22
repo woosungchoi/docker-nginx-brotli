@@ -2,7 +2,9 @@
 # Nginx with Brotli, Headers More modules.
 ##################################################
 
-ARG ALPINE_IMAGE=alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+ARG ALPINE_IMAGE=alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+# Refresh both package layers when the published runtime falls behind.
+ARG APK_REFRESH_SHA256=74e306f9b14da302286749b2250c45b824b0672afabe19fc75efd295d1a41ae4
 FROM ${ALPINE_IMAGE} AS builder
 
 LABEL maintainer="Woosungchoi <https://github.com/woosungchoi>"
@@ -17,8 +19,10 @@ ENV BROTLI_COMMIT=53e0fb55f250f48fe80c0ddbf6c0f7103cdbaae1
 ENV HEADERS_MORE_COMMIT=c2a794f92bdc0130c9fe8671f67e8897b9bd3189
 ENV COOKIE_FLAG_COMMIT=c4ff449318474fbbb4ba5f40cb67ccd54dc595d4
 ARG BUILD_JOBS=2
+ARG APK_REFRESH_SHA256
 
 RUN set -eux; \
+  apk upgrade --no-cache; \
   CONFIG="\
   --prefix=/etc/nginx \
   --sbin-path=/usr/sbin/nginx \
@@ -178,6 +182,7 @@ RUN set -eux; scanelf --needed --nobanner --format '%n#p' /usr/sbin/nginx /usr/s
   | tr ',' '\n' | sort -u | sed '/^$/d; s/^/so:/' > /tmp/nginx-rundeps
 
 FROM ${ALPINE_IMAGE}
+ARG APK_REFRESH_SHA256
 
 COPY --from=builder /usr/sbin/nginx /usr/sbin/nginx-debug /usr/sbin/
 COPY --from=builder /usr/lib/nginx/modules/ /usr/lib/nginx/modules/
@@ -191,11 +196,15 @@ COPY default.nginx.conf /etc/nginx/nginx.conf
 RUN \
   # Bring in tzdata so users could set the timezones through the environment
   # variables
-  apk add --no-cache tzdata \
+  apk upgrade --no-cache \
+  && apk add --no-cache tzdata \
   \
   && apk add --no-cache \
   $(cat /tmp/nginx-rundeps) \
   && rm /tmp/nginx-rundeps \
+  && nginx -V 2>&1 | grep -E '^built with OpenSSL [^ ]+ ' > /tmp/nginx-ssl \
+  && ! grep -F '(running with' /tmp/nginx-ssl \
+  && rm /tmp/nginx-ssl \
   && apk info -vv > /usr/share/nginx/apk-runtime.txt \
   && addgroup -S nginx \
   && adduser -D -S -h /var/cache/nginx -s /sbin/nologin -G nginx nginx \
