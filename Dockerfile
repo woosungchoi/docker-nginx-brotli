@@ -4,7 +4,7 @@
 
 ARG ALPINE_IMAGE=alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # Refresh both package layers when the published runtime falls behind.
-ARG APK_REFRESH_SHA256=74e306f9b14da302286749b2250c45b824b0672afabe19fc75efd295d1a41ae4
+ARG APK_REFRESH_SHA256=476033c137fe73b1653a9e1d9dca997b6aa517f55879c8b7edaa02520a79dcbb
 FROM ${ALPINE_IMAGE} AS builder
 
 LABEL maintainer="Woosungchoi <https://github.com/woosungchoi>"
