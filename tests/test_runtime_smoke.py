@@ -1,5 +1,24 @@
+import tempfile
 import unittest
-from scripts.runtime_smoke import assert_response
+from pathlib import Path
+
+from aioquic.tls import AlertBadCertificate, verify_certificate
+from cryptography import x509
+
+from scripts.runtime_smoke import assert_response, issue_localhost_certificate
+
+
+class CertificateTests(unittest.TestCase):
+    def test_http3_verifies_localhost_and_rejects_wrong_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ca, leaf = issue_localhost_certificate(Path(tmp))
+            cert = x509.load_pem_x509_certificate(leaf.read_bytes())
+            root = x509.load_pem_x509_certificate(ca.read_bytes())
+            verify_certificate(cert, server_name="localhost", cafile=str(ca))
+            with self.assertRaises(AlertBadCertificate):
+                verify_certificate(cert, server_name="wrong.invalid", cafile=str(ca))
+            with self.assertRaises(AlertBadCertificate):
+                verify_certificate(root, server_name="localhost", cafile=str(ca))
 
 
 class ResponseContractTests(unittest.TestCase):

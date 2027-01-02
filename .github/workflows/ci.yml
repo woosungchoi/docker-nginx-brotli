@@ -33,7 +33,7 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes -r tests/requirements.txt
           .venv/bin/python -m pip check
-          .venv/bin/python -c 'import aioquic, OpenSSL, certifi, typing_extensions'
+          .venv/bin/python -m unittest discover -s tests -p test_runtime_smoke.py -v
 
   workflow-and-source-checks:
     name: workflow and source checks

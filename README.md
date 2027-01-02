@@ -99,7 +99,7 @@ Use your native platform or an emulator in your own test environment. CI uses na
 Dependabot groups GitHub Actions updates weekly. The daily health job independently lists the latest stable releases alongside the pinned commits. A separate daily job proposes HTTP/3 test lock changes on `ci/update-http3-test-lock`. These PRs require review and stay outside the Dockerfile auto-merge policy.
 
 Regenerate the test lock with `uv pip compile --upgrade --no-build --python-version 3.12 --generate-hashes tests/requirements.in -o tests/requirements.txt`.
-Keep `typing-extensions` in the input: pyOpenSSL requires it on the Python 3.12 smoke runners even when a newer Python resolver omits that conditional dependency. CI verifies a clean hash-locked installation on both Python 3.12 and the latest stable Python.
+CI installs the hash-locked client on Python 3.12 and the latest stable Python and runs the runtime client tests in each clean environment. A disposable CA issues a separate server certificate for `localhost`. HTTP/2 and HTTP/3 clients verify the server against this CA. Only the server certificate and its key are mounted into NGINX.
 
 ## Features
 

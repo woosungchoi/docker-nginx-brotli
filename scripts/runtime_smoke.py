@@ -87,6 +87,30 @@ async def h3_get(port: int, certificate: Path, expected: bytes) -> None:
         assert_response(headers[b":status"].decode(), "3", bytes(client.body), expected, "3")
 
 
+def issue_localhost_certificate(fixture: Path) -> tuple[Path, Path]:
+    """Keep the temporary CA private and give NGINX only a server certificate."""
+    ca, ca_key = fixture / "ca.pem", fixture / "ca.key"
+    leaf, csr = fixture / "localhost.pem", fixture / "localhost.csr"
+    extensions = fixture / "server.ext"
+    extensions.write_text(
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        "subjectAltName=DNS:localhost\n"
+        "subjectKeyIdentifier=hash\n"
+        "authorityKeyIdentifier=keyid:always\n"
+    )
+    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
+        "-keyout", str(ca_key), "-out", str(ca), "-days", "1", "-subj", "/CN=NGINX smoke CA",
+        "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-addext", "subjectKeyIdentifier=hash")
+    run("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(fixture / "localhost.key"), "-out", str(csr), "-subj", "/CN=localhost")
+    run("openssl", "x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key),
+        "-CAcreateserial", "-days", "1", "-sha256", "-extfile", str(extensions), "-out", str(leaf))
+    return ca, leaf
+
+
 def available_port() -> int:
     with socket.socket() as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         tcp.bind(("127.0.0.1", 0))
@@ -104,16 +128,17 @@ def main() -> None:
     base = ["--platform", args.platform]
     with tempfile.TemporaryDirectory(prefix="nginx-smoke-") as tmp:
         fixture = Path(tmp)
-        fixture.chmod(0o755)
         html = fixture / "html"
         html.mkdir()
         content = b"nginx HTTP2 HTTP3 dynamic Brotli fixture\n" * 2048
         (html / "fixture.txt").write_bytes(content)
         slow = b"graceful response fixture\n" * 65536
         (html / "slow.txt").write_bytes(slow)
-        cert = fixture / "localhost.pem"
-        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(fixture / "localhost.key"),
-            "-out", str(cert), "-days", "1", "-sha256", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost")
+        # A restrictive host umask must not block the unprivileged worker.
+        html.chmod(0o755)
+        for path in html.iterdir():
+            path.chmod(0o644)
+        ca, cert = issue_localhost_certificate(fixture)
         recommended = fixture / "nginx.conf"
         recommended.write_text((ROOT / "nginx.conf").read_text().replace("worker_processes auto;", "worker_processes 2;"))
         h3 = fixture / "h3.nginx.conf"
@@ -172,7 +197,7 @@ test "$(find /usr/lib/nginx/modules -name '*.so' | wc -l)" -eq 12
         try:
             url = f"https://localhost:{port}"
             for _ in range(30):
-                result = run("curl", "-ksS", "--max-time", "2", "-o", "/dev/null", "-w", "%{http_code}", url + "/fixture.txt", check=False)
+                result = run("curl", "-sS", "--cacert", str(ca), "--max-time", "2", "-o", "/dev/null", "-w", "%{http_code}", url + "/fixture.txt", check=False)
                 if result.returncode == 0 and result.stdout == "200":
                     break
                 time.sleep(1)
@@ -183,7 +208,7 @@ test "$(find /usr/lib/nginx/modules -name '*.so' | wc -l)" -eq 12
             def curl_get(path: str, *options: str):
                 output = fixture / "body"
                 headers = fixture / "headers"
-                result = run("curl", "--cacert", str(cert), "--max-time", "20", "-sS", *options, "-D", str(headers),
+                result = run("curl", "--cacert", str(ca), "--max-time", "20", "-sS", *options, "-D", str(headers),
                              "-o", str(output), "-w", "%{http_code} %{http_version}", url + path)
                 status, protocol = result.stdout.split()
                 return status, protocol, output.read_bytes(), headers.read_text()
@@ -193,28 +218,28 @@ test "$(find /usr/lib/nginx/modules -name '*.so' | wc -l)" -eq 12
             require("content-encoding: br" in headers.lower(), "dynamic Brotli encoding missing")
             assert_response(status, protocol, body, content, "2")
             # Validate h2 ALPN explicitly, as well as the HTTP2 response above.
-            ctx = ssl.create_default_context(cafile=str(cert))
+            ctx = ssl.create_default_context(cafile=str(ca))
             ctx.set_alpn_protocols(["h2"])
             with socket.create_connection(("127.0.0.1", port)) as raw, ctx.wrap_socket(raw, server_hostname="localhost") as tls:
                 require(tls.selected_alpn_protocol() == "h2", "h2 ALPN missing")
             for flag in ("-tls1_2", "-tls1_3"):
                 result = subprocess.run(["openssl", "s_client", "-connect", f"127.0.0.1:{port}", "-servername", "localhost",
-                                         "-CAfile", str(cert), flag, "-brief"], input="", capture_output=True, text=True, timeout=10)
+                                         "-CAfile", str(ca), "-verify_return_error", "-verify_hostname", "localhost", flag, "-brief"], input="", capture_output=True, text=True, timeout=10)
                 require(result.returncode == 0 and "Protocol version: TLSv1." in result.stderr, f"{flag} failed")
             for flag in ("-tls1", "-tls1_1"):
                 result = subprocess.run(["openssl", "s_client", "-connect", f"127.0.0.1:{port}", "-servername", "localhost", flag,
                                          "-cipher", "ALL:@SECLEVEL=0", "-brief"], input="", capture_output=True, text=True, timeout=10)
                 require(result.returncode != 0 and "alert protocol version" in result.stderr, f"legacy {flag} was not rejected by server")
-            asyncio.run(h3_get(port, cert, content))
+            asyncio.run(h3_get(port, ca, content))
             # A missing file cannot satisfy assert_response; verify the live 404 too.
             time.sleep(3)
             status, _, _, _ = curl_get("/missing.txt", "--http2")
             require(status == "404", "missing fixture did not return 404")
             time.sleep(3)
-            statuses = [run("curl", "-ksS", "-o", "/dev/null", "-w", "%{http_code}", url + "/fixture.txt").stdout for _ in range(40)]
+            statuses = [run("curl", "-sS", "--cacert", str(ca), "-o", "/dev/null", "-w", "%{http_code}", url + "/fixture.txt").stdout for _ in range(40)]
             require("429" in statuses and "200" in statuses, "service rate limit was not enforced")
             time.sleep(3)
-            connection = http.client.HTTPSConnection("localhost", port, context=ssl.create_default_context(cafile=str(cert)), timeout=30)
+            connection = http.client.HTTPSConnection("localhost", port, context=ssl.create_default_context(cafile=str(ca)), timeout=30)
             connection.request("GET", "/slow.txt")
             response = connection.getresponse()
             require(response.status == 200, "slow fixture status mismatch")
@@ -223,7 +248,7 @@ test "$(find /usr/lib/nginx/modules -name '*.so' | wc -l)" -eq 12
             time.sleep(1)
             require(stopper.poll() is None, "container stopped before active request completed")
             # Listener must drain while the established response completes.
-            new_request = run("curl", "-ksS", "--max-time", "2", "-o", "/dev/null", url + "/fixture.txt", check=False)
+            new_request = run("curl", "-sS", "--cacert", str(ca), "--max-time", "2", "-o", "/dev/null", url + "/fixture.txt", check=False)
             require(new_request.returncode != 0, "server accepted a new request during drain")
             received = prefix + response.read()
             connection.close()
